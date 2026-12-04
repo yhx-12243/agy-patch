@@ -24,7 +24,6 @@ import json
 import locale
 import os
 import re
-import shutil
 import struct
 import subprocess
 import sys
@@ -42,6 +41,7 @@ TARGET_FUNCS = {
     "parseRuleFile": "google3/third_party/jetski/cortex/customizations/customizations.(*Manager).parseRuleFile",
     "convertSkillPath": "google3/third_party/jetski/cortex/customizations/customizations.convertSkillPath",
     "computeTruncated": "google3/third_party/jetski/cortex/customizations/customizations.(*Manager).applyTruncation",
+    "writesHubDiscoveryFile": "google3/third_party/jetski/language_server/language_server.writesHubDiscoveryFile",
 }
 
 # The trampoline overwrites one unreferenced function entry and 46 (x86_64)
@@ -933,7 +933,7 @@ def build_arm64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTEX
     checkpoint_off = 16
     # Supported compiler layouts: (config pointer, checkpoint pointer, scratch).
     layouts = ((0, 1, 3), (3, 0, 4))
-    for off in range(0, len(b_apply) - 3, 4):
+    for off in range(0, len(b_apply), 4):
         insn = struct.unpack_from("<I", b_apply, off)[0]
         va = f_apply["va_start"] + off
         b_to_tramp = 0x14000000 | (((tramp_va - va) >> 2) & 0x03FFFFFF)
@@ -986,7 +986,7 @@ def build_arm64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTEX
     fb_trunc = fbytes("computeTruncated")
     f_trunc = funcs["computeTruncated"]
     budget_sites = []
-    for off in range(0x10, len(fb_trunc) - 3, 4):
+    for off in range(0x10, len(fb_trunc), 4):
         insn = struct.unpack_from("<I", fb_trunc, off)[0]
         prev_insn = struct.unpack_from("<I", fb_trunc, off - 0x10)[0]
         for rd in range(31):
@@ -998,6 +998,25 @@ def build_arm64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTEX
                 budget_sites.append((off, struct.pack("<I", mov_20000), struct.pack("<I", mov_131072), f"reg_x{rd}_def"))
     if len(budget_sites) != 4:
         raise RuntimeError(f"Expected 4 budget sites in ARM64 computeTruncatedCustomizations, found {len(budget_sites)}")
+
+    fb_hub = fbytes("writesHubDiscoveryFile")
+    f_hub = funcs["writesHubDiscoveryFile"]
+    hub_va = f_hub["va_start"]
+    hub_foff = f_hub["file_start"]
+    hub_before = fb_hub[:4]
+    hub_before_int = int.from_bytes(hub_before, "little")
+    hub_before_valid = (hub_before_int >> 24 == 0xB4 and hub_before_int & 31 == 0) or (hub_before_int >> 24 == 0x14)
+    if not hub_before_valid:
+        raise RuntimeError(f"Expected cbz x0, #addr or b #addr, found {hub_before.hex()} at writesHubDiscoveryFile entry")
+    for off in range(0, len(fb_hub), 4):
+        insn = int.from_bytes(fb_hub[off : off + 4], "little")
+        next_insn = int.from_bytes(fb_hub[off + 4 : off + 8], "little")
+        if insn == 0xB24003E0 and next_insn == 0xD65F03C0: # orr x0, xzr, #1, ret
+            hub_after_int = 0x14000000 | off >> 2 # b to the orr instruction
+            hub_after = hub_after_int.to_bytes(4, "little")
+            break
+    else:
+        raise RuntimeError("Could not find orr x0, xzr, #1; ret sequence in writesHubDiscoveryFile")
 
     changes = [
         {
@@ -1026,6 +1045,15 @@ def build_arm64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTEX
             "before": data[tramp_foff : tramp_foff + len(tramp_after)].hex(),
             "after": tramp_after.hex(),
             "fixed_before": False,
+        },
+        {
+            "name": "force_hub_%d.json",
+            "purpose": f"{f_hub['symbol']}: directly return 1",
+            "va": hex(hub_va),
+            "offset": hex(hub_foff),
+            "before": hub_before.hex(),
+            "after": hub_after.hex(),
+            "fixed_before": True,
         },
     ]
     for k, va, foff, b_bef, b_aft in rule_sites:
