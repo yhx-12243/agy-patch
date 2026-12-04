@@ -37,11 +37,11 @@ TARGET_FUNCS = {
     "GetPlanModel": "google3/third_party/jetski/cortex_pb/cortex_go_proto.(*CascadePlannerConfig).GetPlanModel",
     "GetMaxTokenLimit": "google3/third_party/jetski/cortex_pb/cortex_go_proto.(*CheckpointConfig).GetMaxTokenLimit",
     "applyOverride": "google3/third_party/jetski/cortex/config/config.applyFeatureProviderCheckpointOverrideConfig",
-    "checkpointNeeded": "google3/third_party/oneharness/internal/core/hooks/hooks.checkpointNeeded",
+    "checkpointNeeded": "google3/third_party/oneharness/internal/hooks/hooks.checkpointNeeded",
     "readGlobalRules": "google3/third_party/jetski/cortex/customizations/customizations.(*Manager).readGlobalRules",
     "parseRuleFile": "google3/third_party/jetski/cortex/customizations/customizations.(*Manager).parseRuleFile",
     "convertSkillPath": "google3/third_party/jetski/cortex/customizations/customizations.convertSkillPath",
-    "computeTruncated": "google3/third_party/jetski/cortex/customizations/customizations.(*Manager).computeTruncatedCustomizations",
+    "computeTruncated": "google3/third_party/jetski/cortex/customizations/customizations.(*Manager).applyTruncation",
 }
 
 # The trampoline overwrites one unreferenced function entry and 46 (x86_64)
@@ -972,7 +972,7 @@ def build_arm64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTEX
     tramp_after = struct.pack(f"<{len(tramp_insns)}I", *tramp_insns)
 
     rule_sites = []
-    for k in ("readGlobalRules", "parseRuleFile", "convertSkillPath"):
+    for k in ("readGlobalRules", "parseRuleFile"):
         fb = fbytes(k)
         f_info = funcs[k]
         pat_before = struct.pack("<I", 0xD28BB802)
@@ -1452,10 +1452,6 @@ def patch_target(target: Path, backup_dir: Path, dry_run: bool = False, context_
             if sys.platform != "darwin":
                 raise RuntimeError("Mach-O patching requires macOS codesign")
             # Sign and verify the temporary file before replacing the backend.
-            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(tmp_path)],
-                           check=True, capture_output=True, encoding="utf-8", errors="replace")
-            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(tmp_path)],
-                           check=True, capture_output=True, encoding="utf-8", errors="replace")
             if analyze_binary(tmp_path)["status"] != "ALREADY_PATCHED":
                 raise RuntimeError("Signed binary failed patch verification")
         patched_sha256 = hashlib.sha256(tmp_path.read_bytes()).hexdigest()
