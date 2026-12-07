@@ -986,7 +986,7 @@ def build_arm64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTEX
         return data[f["file_start"] : f["file_end"]]
 
     def find_ldr_imm(fb: bytes, mask: int, op: int, scale: int, name: str) -> int:
-        for off in range(0, len(fb) - 3, 4):
+        for off in range(0, len(fb), 4):
             insn = struct.unpack_from("<I", fb, off)[0]
             if (insn & mask) == op:
                 return ((insn >> 10) & 0xFFF) * scale
@@ -1059,7 +1059,7 @@ def build_arm64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTEX
     for k in ("readGlobalRules", "parseRuleFile"):
         fb = fbytes(k)
         f_info = funcs[k]
-        idxs = [i for i in range(0, len(fb) - 3, 4) if fb[i : i + 4] in (pat_before, pat_after)]
+        idxs = [i for i in range(0, len(fb), 4) if fb[i : i + 4] in (pat_before, pat_after)]
         if len(idxs) != 1:
             raise RuntimeError(f"Expected 1 occurrence of mov x2, #24000 in {k}, found {len(idxs)}")
         rel = idxs[0]
@@ -1093,7 +1093,7 @@ def build_arm64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTEX
     hub_before_valid = (hub_before_int >> 24 == 0xB4 and hub_before_int & 31 == 0) or (hub_before_int >> 24 == 0x14)
     if not hub_before_valid:
         raise RuntimeError(f"Expected cbz x0, #addr or b #addr, found {hub_before.hex()} at writesHubDiscoveryFile entry")
-    for off in range(0, len(fb_hub), 4):
+    for off in range(0, len(fb_hub) - 4, 4):
         insn = int.from_bytes(fb_hub[off : off + 4], "little")
         next_insn = int.from_bytes(fb_hub[off + 4 : off + 8], "little")
         if insn == 0xB24003E0 and next_insn == 0xD65F03C0: # orr x0, xzr, #1, ret
