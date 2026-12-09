@@ -918,6 +918,18 @@ def build_x86_64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTE
     else:
         raise RuntimeError("Could not find stack slot stores for rules/customizations budgets")
 
+    fb_hub = fbytes("writesHubDiscoveryFile")
+    f_hub = funcs["writesHubDiscoveryFile"]
+    hub_va = f_hub["va_start"]
+    hub_foff = f_hub["file_start"]
+    hub_before = fb_hub[:5]
+    hub_before_valid = hub_before == b"\x48\x85\xC0\x0F\x84" or hub_before[0] == 0xE9
+    if not hub_before_valid:
+        raise RuntimeError(f"Expected test rax, rax; je #addr or jmp b #addr, found {hub_before.hex()} at writesHubDiscoveryFile entry")
+    off = fb_hub.find(b"\xB8\x01\x00\x00\x00\xC3") # mov eax, 1; ret
+    assert off != -1, "Could not find mov eax, 1; ret sequence in writesHubDiscoveryFile"
+    hub_after = b"\xE9" + (off - 5).to_bytes(4, "little")
+
     changes = [
         {
             "name": "applyOverride_exit",
@@ -945,6 +957,15 @@ def build_x86_64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTE
             "before": data[tramp_foff : tramp_foff + len(tramp_after)].hex(),
             "after": tramp_after.hex(),
             "fixed_before": False,
+        },
+        {
+            "name": "force_hub_%d.json",
+            "purpose": f"{f_hub['symbol']}: directly return 1",
+            "va": hex(hub_va),
+            "offset": hex(hub_foff),
+            "before": hub_before.hex(),
+            "after": hub_after.hex(),
+            "fixed_before": True,
         },
     ]
     for k, va, foff, b_bef, b_aft in rule_sites:
