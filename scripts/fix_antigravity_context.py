@@ -43,6 +43,7 @@ TARGET_FUNCS = {
     "computeTruncated": "google3/third_party/jetski/cortex/customizations/customizations.(*Manager).computeTruncatedCustomizations",
     "writesHubDiscoveryFile": "google3/third_party/jetski/language_server/language_server.writesHubDiscoveryFile",
     "writeHubDiscoveryFile": "google3/third_party/jetski/language_server/language_server.(*Server).writeHubDiscoveryFile",
+    "handleAuthResult": "google3/third_party/jetski/cli/backend/backend.(*ServerBackend).handleAuthResult.func1",
 }
 
 TARGET_FUNC_ALIASES = {
@@ -940,8 +941,19 @@ def build_x86_64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTE
     hub2_rel = off + 2
     hub2_va = f_hub2["va_start"] + hub2_rel
     hub2_foff = f_hub2["file_start"] + hub2_rel
-    hub2_before = b"\x75\x28"
-    hub2_after = b"\x66\x90"
+    hub2_before = b"\x75\x28" # jne 0x2a
+    hub2_after = b"\x66\x90" # nop (2 bytes)
+
+    fb_auth = fbytes("handleAuthResult")
+    f_auth = funcs["handleAuthResult"]
+    off = fb_auth.find(b"\x80\x79\x08\x00") # cmp byte ptr [rcx + 8], 0
+    if off == -1:
+        off = fb_auth.find(b"\x48\x85\xC9\x90") # test rcx, rcx; nop
+    assert off != -1, "Could not find cmp byte ptr [rcx + 8], 0 in handleAuthResult"
+    auth_va = f_auth["va_start"] + off
+    auth_foff = f_auth["file_start"] + off
+    auth_before = b"\x80\x79\x08\x00" # cmp byte ptr [rcx + 8], 0
+    auth_after = b"\x48\x85\xC9\x90" # test rcx, rcx; nop
 
     changes = [
         {
@@ -989,6 +1001,15 @@ def build_x86_64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTE
             "after": hub2_after.hex(),
             "fixed_before": True,
         },
+        {
+            "name": "eligibility_screen_off",
+            "purpose": f"{f_auth['symbol']}: disable eligibility checks",
+            "va": hex(auth_va),
+            "offset": hex(auth_foff),
+            "before": auth_before.hex(),
+            "after": auth_after.hex(),
+            "fixed_before": True,
+        }
     ]
     for k, va, foff, b_bef, b_aft in rule_sites:
         changes.append({
@@ -1168,6 +1189,25 @@ def build_arm64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTEX
     hub2_before = b"\x80\x00\x00\x37"
     hub2_after = b"\x1F\x20\x03\xD5"
 
+    fb_auth = fbytes("handleAuthResult")
+    f_auth = funcs["handleAuthResult"]
+    for off in range(0, len(fb_auth), 4):
+        insn = int.from_bytes(fb_auth[off : off + 4], "little")
+        if (
+            insn >> 5 == 0x1CA0100 or # ldrb w<x>, [x0, #8]
+            insn >> 5 == 0x2940001 # mov w<x>, #1
+        ):
+            auth_reg = insn & 31
+            break
+    else:
+        raise RuntimeError("Could not find ldrb w<x>, [x0, #8] in handleAuthResult")
+    auth_va = f_auth["va_start"] + off
+    auth_foff = f_auth["file_start"] + off
+    auth_before_int = 0x39402000 | auth_reg
+    auth_after_int = 0x52800020 | auth_reg
+    auth_before = auth_before_int.to_bytes(4, "little")
+    auth_after = auth_after_int.to_bytes(4, "little")
+
     changes = [
         {
             "name": "applyOverride_exit",
@@ -1214,6 +1254,15 @@ def build_arm64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTEX
             "after": hub2_after.hex(),
             "fixed_before": True,
         },
+        {
+            "name": "eligibility_screen_off",
+            "purpose": f"{f_auth['symbol']}: disable eligibility checks",
+            "va": hex(auth_va),
+            "offset": hex(auth_foff),
+            "before": auth_before.hex(),
+            "after": auth_after.hex(),
+            "fixed_before": True,
+        }
     ]
     for k, va, foff, b_bef, b_aft in rule_sites:
         changes.append({
