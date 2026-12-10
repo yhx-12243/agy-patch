@@ -42,6 +42,7 @@ TARGET_FUNCS = {
     "convertSkillPath": "google3/third_party/jetski/cortex/customizations/customizations.convertSkillPath",
     "computeTruncated": "google3/third_party/jetski/cortex/customizations/customizations.(*Manager).computeTruncatedCustomizations",
     "writesHubDiscoveryFile": "google3/third_party/jetski/language_server/language_server.writesHubDiscoveryFile",
+    "writeHubDiscoveryFile": "google3/third_party/jetski/language_server/language_server.(*Server).writeHubDiscoveryFile",
 }
 
 TARGET_FUNC_ALIASES = {
@@ -930,6 +931,18 @@ def build_x86_64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTE
     assert off != -1, "Could not find mov eax, 1; ret sequence in writesHubDiscoveryFile"
     hub_after = b"\xE9" + (off - 5).to_bytes(4, "little")
 
+    fb_hub2 = fbytes("writeHubDiscoveryFile")
+    f_hub2 = funcs["writeHubDiscoveryFile"]
+    off = fb_hub2.find(b"\x84\xC0\x75\x28") # test al, al; jne #addr
+    if off == -1:
+        off = fb_hub2.find(b"\x84\xC0\x66\x90") # test al, al; nop
+    assert off != -1, "Could not find test al, al; jne #addr sequence in writeHubDiscoveryFile"
+    hub2_rel = off + 2
+    hub2_va = f_hub2["va_start"] + hub2_rel
+    hub2_foff = f_hub2["file_start"] + hub2_rel
+    hub2_before = b"\x75\x28"
+    hub2_after = b"\x66\x90"
+
     changes = [
         {
             "name": "applyOverride_exit",
@@ -965,6 +978,15 @@ def build_x86_64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTE
             "offset": hex(hub_foff),
             "before": hub_before.hex(),
             "after": hub_after.hex(),
+            "fixed_before": True,
+        },
+        {
+            "name": "force_hub_%d.json 2",
+            "purpose": f"{f_hub2['symbol']}: ignore shared/remote FS",
+            "va": hex(hub2_va),
+            "offset": hex(hub2_foff),
+            "before": hub2_before.hex(),
+            "after": hub2_after.hex(),
             "fixed_before": True,
         },
     ]
@@ -1124,6 +1146,28 @@ def build_arm64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTEX
     else:
         raise RuntimeError("Could not find orr x0, xzr, #1; ret sequence in writesHubDiscoveryFile")
 
+    fb_hub2 = fbytes("writeHubDiscoveryFile")
+    f_hub2 = funcs["writeHubDiscoveryFile"]
+    for off in range(0, len(fb_hub2) - 12, 4):
+        insn = int.from_bytes(fb_hub2[off : off + 4], "little")
+        next_insn = int.from_bytes(fb_hub2[off + 4 : off + 8], "little")
+        next2_insn = int.from_bytes(fb_hub2[off + 8 : off + 12], "little")
+        next3_insn = int.from_bytes(fb_hub2[off + 12 : off + 16], "little")
+        if (
+            insn >> 26 == 0x25 and # bl #addr
+            (next_insn == 0x37000080 or next_insn == 0xD503201F) and # tbnz x0, #0, PC + 0x10 or nop
+            next2_insn >> 22 == 0x2A5 and # ldp ...
+            next3_insn >> 22 == 0x2A5 # ldp ...
+        ):
+            hub2_rel = off + 4
+            break
+    else:
+        raise RuntimeError("Could not find tbnz x0, #0, #addr sequence in writeHubDiscoveryFile")
+    hub2_va = f_hub2["va_start"] + hub2_rel
+    hub2_foff = f_hub2["file_start"] + hub2_rel
+    hub2_before = b"\x80\x00\x00\x37"
+    hub2_after = b"\x1F\x20\x03\xD5"
+
     changes = [
         {
             "name": "applyOverride_exit",
@@ -1159,6 +1203,15 @@ def build_arm64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTEX
             "offset": hex(hub_foff),
             "before": hub_before.hex(),
             "after": hub_after.hex(),
+            "fixed_before": True,
+        },
+        {
+            "name": "force_hub_%d.json 2",
+            "purpose": f"{f_hub2['symbol']}: ignore shared/remote FS",
+            "va": hex(hub2_va),
+            "offset": hex(hub2_foff),
+            "before": hub2_before.hex(),
+            "after": hub2_after.hex(),
             "fixed_before": True,
         },
     ]
