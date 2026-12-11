@@ -1176,17 +1176,17 @@ def build_arm64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTEX
         next3_insn = int.from_bytes(fb_hub2[off + 12 : off + 16], "little")
         if (
             insn >> 26 == 0x25 and # bl #addr
-            (next_insn == 0x37000080 or next_insn == 0xD503201F) and # tbnz x0, #0, PC + 0x10 or nop
+            ((next_insn >> 19 == 0x6E0 and next_insn & 31 == 0) or next_insn == 0xD503201F) and # tbnz w0, #0, #addr or nop
             next2_insn >> 22 == 0x2A5 and # ldp ...
-            next3_insn >> 22 == 0x2A5 # ldp ...
+            next3_insn >> 22 in [0x2A5, 0x3E5] # ldp/ldr ...
         ):
             hub2_rel = off + 4
             break
     else:
-        raise RuntimeError("Could not find tbnz x0, #0, #addr sequence in writeHubDiscoveryFile")
+        raise RuntimeError("Could not find tbnz w0, #0, #addr sequence in writeHubDiscoveryFile")
     hub2_va = f_hub2["va_start"] + hub2_rel
     hub2_foff = f_hub2["file_start"] + hub2_rel
-    hub2_before = b"\x80\x00\x00\x37"
+    hub2_before = fb_hub2[hub2_rel : hub2_rel + 4]
     hub2_after = b"\x1F\x20\x03\xD5"
 
     fb_auth = fbytes("handleAuthResult")
