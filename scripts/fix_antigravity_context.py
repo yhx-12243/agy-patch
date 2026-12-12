@@ -1078,15 +1078,17 @@ def build_arm64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTEX
     exit_candidates = []
     checkpoint_off = 16
     # Supported compiler layouts: (config pointer, checkpoint pointer, scratch).
-    layouts = ((0, 1, 3), (3, 0, 4))
+    # 1.5.0 stores x0 into [x3]; 1.5.30 (merge inlined into
+    # applyCheckpointExperimentOverride) stores x0 into [x8], where x9 is dead.
+    layouts = ((0, 1, 3), (3, 0, 4), (8, 0, 9))
     for off in range(0, len(b_apply), 4):
         insn = struct.unpack_from("<I", b_apply, off)[0]
         va = f_apply["va_start"] + off
         b_to_tramp = 0x14000000 | (((tramp_va - va) >> 2) & 0x03FFFFFF)
         for config, checkpoint, scratch in layouts:
             store = 0xF9000000 | ((checkpoint_off // 8) << 10) | (config << 5) | checkpoint
-            # 1.5.0 returns the config in x0 after storing x0 into [x3].
-            suffix = ([0xAA0303E0] if config == 3 else []) + [0xAA1F03E1, 0xAA1F03E2]
+            # When the config is not already in x0, it is returned via mov x0, x<config>.
+            suffix = ([0xAA0003E0 | (config << 16)] if config != 0 else []) + [0xAA1F03E1, 0xAA1F03E2]
             expected_tail = struct.pack(f"<{len(suffix)}I", *suffix)
             if (insn in (store, b_to_tramp) and
                     b_apply[off + 4:off + 4 + len(expected_tail)] == expected_tail):
