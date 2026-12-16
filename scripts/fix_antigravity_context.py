@@ -41,7 +41,7 @@ TARGET_FUNCS = {
     "parseRuleFile": "google3/third_party/jetski/cortex/customizations/customizations.(*Manager).parseRuleFile",
     "convertSkillPath": "google3/third_party/jetski/cortex/customizations/customizations.convertSkillPath",
     "computeTruncated": "google3/third_party/jetski/cortex/customizations/customizations.(*Manager).computeTruncatedCustomizations",
-    "writesHubDiscoveryFile": "google3/third_party/jetski/language_server/language_server.writesHubDiscoveryFile",
+    "isComputerUseHost": "google3/third_party/jetski/language_server/language_server.isComputerUseHost",
     "writeHubDiscoveryFile": "google3/third_party/jetski/language_server/language_server.(*Server).writeHubDiscoveryFile",
     "handleAuthResult": "google3/third_party/jetski/cli/backend/backend.(*ServerBackend).handleAuthResult.func1",
 }
@@ -920,28 +920,27 @@ def build_x86_64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTE
     else:
         raise RuntimeError("Could not find stack slot stores for rules/customizations budgets")
 
-    fb_hub = fbytes("writesHubDiscoveryFile")
-    f_hub = funcs["writesHubDiscoveryFile"]
-    hub_va = f_hub["va_start"]
-    hub_foff = f_hub["file_start"]
-    hub_before = fb_hub[:5]
-    hub_before_valid = hub_before == b"\x48\x85\xC0\x0F\x84" or hub_before[0] == 0xE9
-    if not hub_before_valid:
-        raise RuntimeError(f"Expected test rax, rax; je #addr or jmp b #addr, found {hub_before.hex()} at writesHubDiscoveryFile entry")
-    off = fb_hub.find(b"\xB8\x01\x00\x00\x00\xC3") # mov eax, 1; ret
-    assert off != -1, "Could not find mov eax, 1; ret sequence in writesHubDiscoveryFile"
-    hub_after = b"\xE9" + (off - 5).to_bytes(4, "little")
+    fb_hub = fbytes("isComputerUseHost")
+    f_hub = funcs["isComputerUseHost"]
+    off = fb_hub.find(b"\xB8\x01\x00\x00\x00\x66\x90\xC3")
+    if off == -1:
+        off = fb_hub.find(b"\x0F\xB6\x80")
+    assert off != -1 and fb_hub[off + 7] == 0xC3, "Could not find movzx eax, byte ptr [rax + #off]; ret or mov eax, 1; nop; ret sequence in isComputerUseHost"
+    hub_va = f_hub["va_start"] + off
+    hub_foff = f_hub["file_start"] + off
+    hub_before = fb_hub[off : off + 7]
+    hub_after = b"\xB8\x01\x00\x00\x00\x66\x90"  # mov eax, 1; nop
 
     fb_hub2 = fbytes("writeHubDiscoveryFile")
     f_hub2 = funcs["writeHubDiscoveryFile"]
-    off = fb_hub2.find(b"\x84\xC0\x75\x28") # test al, al; jne #addr
+    off = fb_hub2.find(b"\x84\xC0\x75") # test al, al; jne #addr
     if off == -1:
         off = fb_hub2.find(b"\x84\xC0\x66\x90") # test al, al; nop
     assert off != -1, "Could not find test al, al; jne #addr sequence in writeHubDiscoveryFile"
     hub2_rel = off + 2
     hub2_va = f_hub2["va_start"] + hub2_rel
     hub2_foff = f_hub2["file_start"] + hub2_rel
-    hub2_before = b"\x75\x28" # jne 0x2a
+    hub2_before = fb_hub2[hub2_rel : hub2_rel + 2]
     hub2_after = b"\x66\x90" # nop (2 bytes)
 
     fb_auth = fbytes("handleAuthResult")
@@ -1150,24 +1149,22 @@ def build_arm64_plan(img: BinaryImage, funcs: dict, context_limit=DEFAULT_CONTEX
     if len(budget_sites) != 4:
         raise RuntimeError(f"Expected 4 budget sites in ARM64 {trunc_label}, found {len(budget_sites)}")
 
-    fb_hub = fbytes("writesHubDiscoveryFile")
-    f_hub = funcs["writesHubDiscoveryFile"]
-    hub_va = f_hub["va_start"]
-    hub_foff = f_hub["file_start"]
-    hub_before = fb_hub[:4]
-    hub_before_int = int.from_bytes(hub_before, "little")
-    hub_before_valid = (hub_before_int >> 24 == 0xB4 and hub_before_int & 31 == 0) or (hub_before_int >> 24 == 0x14)
-    if not hub_before_valid:
-        raise RuntimeError(f"Expected cbz x0, #addr or b #addr, found {hub_before.hex()} at writesHubDiscoveryFile entry")
-    for off in range(0, len(fb_hub) - 4, 4):
+    fb_hub = fbytes("isComputerUseHost")
+    f_hub = funcs["isComputerUseHost"]
+    for off in range(0, len(fb_hub) - 8, 4):
         insn = int.from_bytes(fb_hub[off : off + 4], "little")
         next_insn = int.from_bytes(fb_hub[off + 4 : off + 8], "little")
-        if insn == 0xB24003E0 and next_insn == 0xD65F03C0: # orr x0, xzr, #1, ret
-            hub_after_int = 0x14000000 | off >> 2 # b to the orr instruction
-            hub_after = hub_after_int.to_bytes(4, "little")
+        if (
+            ((insn >> 22 == 0xE5 and insn & 0x3FF == 0) or insn == 0xB24003E0) and # ldrb w0, [x0, #off] or orr x0, xzr, #1
+            next_insn == 0xD65F03C0 # ret
+        ):
             break
     else:
-        raise RuntimeError("Could not find orr x0, xzr, #1; ret sequence in writesHubDiscoveryFile")
+        raise RuntimeError("Could not find ldrb w0, [x0, #off]; ret or orr x0, xzr, #1; ret sequence in isComputerUseHost")
+    hub_va = f_hub["va_start"] + off
+    hub_foff = f_hub["file_start"] + off
+    hub_before = fb_hub[off : off + 4]
+    hub_after = b"\xE0\x03\x40\xB2"  # orr x0, xzr, #1
 
     fb_hub2 = fbytes("writeHubDiscoveryFile")
     f_hub2 = funcs["writeHubDiscoveryFile"]
